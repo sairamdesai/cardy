@@ -1,0 +1,36 @@
+---
+alwaysApply: true
+---
+# shadcn UI Components
+
+This project uses **shadcn UI** for all UI elements.
+
+## Installation
+
+If shadcn UI is not installed or initialized, run:
+
+```bash
+npx shadcn@latest init
+```
+
+## Adding Components
+
+If a component is not installed, use the following command (replace `<component-name>` with the actual component):
+
+```bash
+npx shadcn@latest add <component-name>
+```
+
+### Example
+
+To install the button component:
+
+```bash
+npx shadcn@latest add button
+```
+
+## Guidelines
+
+- Always use shadcn UI components for UI elements
+- Install components as needed before using them in the code
+- Follow shadcn UI best practices and conventions

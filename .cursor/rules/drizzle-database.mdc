@@ -1,0 +1,156 @@
+---
+alwaysApply: true
+---
+# Drizzle ORM Database Interactions
+
+This project uses **Drizzle ORM** for all database interactions with a Neon PostgreSQL database.
+
+## Database Configuration
+
+- **Schema Location**: `src/db/schema.ts`
+- **Database Instance**: `src/db/db.ts` (exported as `db`)
+- **Main Export**: `src/db/index.ts` (re-exports schema and db instance)
+- **Config**: `drizzle.config.ts`
+
+## Schema Tables
+
+The current schema includes:
+
+1. **decksTable** - User-created flashcard decks
+   - `id`, `userId`, `name`, `description`, `createdAt`, `updatedAt`
+
+2. **cardsTable** - Flashcards within decks
+   - `id`, `deckId`, `front`, `back`, `createdAt`, `updatedAt`
+
+## Required Import Pattern
+
+Always import database utilities from the centralized export:
+
+```typescript
+import { db, decksTable, cardsTable } from '@/src/db';
+```
+
+## Query Guidelines
+
+### ✅ ALWAYS Use Drizzle Query Builder
+
+Use Drizzle's query methods for all database operations:
+
+- **SELECT**: `db.select().from(table).where(...)`
+- **INSERT**: `db.insert(table).values(...)`
+- **UPDATE**: `db.update(table).set(...).where(...)`
+- **DELETE**: `db.delete(table).where(...)`
+
+### ✅ Example: Select Query
+
+```typescript
+import { db, decksTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+const userDecks = await db
+  .select()
+  .from(decksTable)
+  .where(eq(decksTable.userId, userId));
+```
+
+### ✅ Example: Insert Query
+
+```typescript
+import { db, cardsTable } from '@/src/db';
+
+const [newCard] = await db
+  .insert(cardsTable)
+  .values({
+    deckId: 1,
+    front: "What is Drizzle?",
+    back: "A TypeScript ORM"
+  })
+  .returning();
+```
+
+### ✅ Example: Update Query
+
+```typescript
+import { db, decksTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+await db
+  .update(decksTable)
+  .set({ 
+    name: "Updated Deck Name",
+    updatedAt: new Date()
+  })
+  .where(eq(decksTable.id, deckId));
+```
+
+### ✅ Example: Delete Query
+
+```typescript
+import { db, cardsTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+await db
+  .delete(cardsTable)
+  .where(eq(cardsTable.id, cardId));
+```
+
+### ✅ Example: Join Query
+
+```typescript
+import { db, decksTable, cardsTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+const decksWithCards = await db
+  .select()
+  .from(decksTable)
+  .leftJoin(cardsTable, eq(cardsTable.deckId, decksTable.id))
+  .where(eq(decksTable.userId, userId));
+```
+
+## Common Drizzle Operators
+
+Import these from `drizzle-orm`:
+
+- `eq` - Equal to
+- `ne` - Not equal to
+- `gt` - Greater than
+- `gte` - Greater than or equal
+- `lt` - Less than
+- `lte` - Less than or equal
+- `like` - Pattern matching
+- `ilike` - Case-insensitive pattern matching
+- `inArray` - Value in array
+- `and` - Combine conditions with AND
+- `or` - Combine conditions with OR
+
+## Strict Rules
+
+❌ **NEVER** write raw SQL queries directly
+❌ **NEVER** use `sql` template literals unless absolutely necessary for complex operations
+❌ **ALWAYS** use the schema tables imported from `@/src/db`
+❌ **ALWAYS** use Drizzle's type-safe query builder methods
+❌ **ALWAYS** handle errors appropriately with try-catch blocks
+
+## Schema Modifications
+
+When adding new tables or columns:
+
+1. Update `src/db/schema.ts` with the new schema definition
+2. Run migrations: `npm run db:generate` then `npm run db:migrate`
+3. Use the new tables/columns through the Drizzle query builder
+
+## Type Safety
+
+Drizzle provides full TypeScript type safety. Always leverage this by:
+
+- Using the inferred types from schema tables
+- Avoiding type assertions (`as any`)
+- Letting TypeScript catch schema mismatches at compile time
+
+## Best Practices
+
+1. **Always use transactions** for multi-step operations that need atomicity
+2. **Use `.returning()`** when you need the inserted/updated data
+3. **Implement proper error handling** for all database operations
+4. **Use prepared statements** for repeated queries with different parameters
+5. **Leverage Drizzle's relational queries** for complex joins when possible

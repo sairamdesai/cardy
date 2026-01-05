@@ -1,0 +1,473 @@
+---
+alwaysApply: true
+---
+# Clerk Authentication & Data Isolation
+
+This project uses **Clerk** for authentication. **Data isolation is critical** - users must ONLY access their own data.
+
+## Core Principles
+
+1. **All authentication checks happen on the server** (API routes, Server Actions, Server Components)
+2. **Never trust client-side data** for user identification
+3. **Always filter database queries by `userId`** obtained from Clerk
+4. **Verify ownership** before any update or delete operation
+5. **Return 401 Unauthorized** if user is not authenticated
+6. **Return 403 Forbidden** if user tries to access data they don't own
+
+## Getting the Current User
+
+### In Server Components
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+
+export default async function MyServerComponent() {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    redirect('/sign-in');
+  }
+  
+  // Now use userId for database queries
+}
+```
+
+### In API Routes (App Router)
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { NextResponse } from 'next/server';
+
+export async function GET(request: Request) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: 401 }
+    );
+  }
+  
+  // Use userId for database operations
+}
+```
+
+### In Server Actions
+
+```typescript
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { revalidatePath } from 'next/cache';
+
+export async function myServerAction(formData: FormData) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // Use userId for database operations
+  revalidatePath('/dashboard');
+}
+```
+
+## Data Access Patterns
+
+### ✅ CORRECT: Always Filter by userId
+
+#### Reading User's Decks
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+export async function getUserDecks() {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ ALWAYS filter by userId
+  const decks = await db
+    .select()
+    .from(decksTable)
+    .where(eq(decksTable.userId, userId));
+  
+  return decks;
+}
+```
+
+#### Reading a Specific Deck
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+
+export async function getDeck(deckId: number) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ Filter by BOTH deckId AND userId
+  const [deck] = await db
+    .select()
+    .from(decksTable)
+    .where(
+      and(
+        eq(decksTable.id, deckId),
+        eq(decksTable.userId, userId)
+      )
+    );
+  
+  if (!deck) {
+    throw new Error('Deck not found or access denied');
+  }
+  
+  return deck;
+}
+```
+
+#### Reading Cards (via Deck Ownership)
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable, cardsTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+
+export async function getDeckCards(deckId: number) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ Join with decksTable to verify ownership
+  const cards = await db
+    .select({
+      id: cardsTable.id,
+      deckId: cardsTable.deckId,
+      front: cardsTable.front,
+      back: cardsTable.back,
+      createdAt: cardsTable.createdAt,
+      updatedAt: cardsTable.updatedAt,
+    })
+    .from(cardsTable)
+    .innerJoin(decksTable, eq(cardsTable.deckId, decksTable.id))
+    .where(
+      and(
+        eq(cardsTable.deckId, deckId),
+        eq(decksTable.userId, userId) // ✅ Verify deck ownership
+      )
+    );
+  
+  return cards;
+}
+```
+
+### ✅ CORRECT: Verify Ownership Before Updates
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+
+export async function updateDeck(deckId: number, name: string, description: string) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ Update only if userId matches
+  const result = await db
+    .update(decksTable)
+    .set({
+      name,
+      description,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(decksTable.id, deckId),
+        eq(decksTable.userId, userId) // ✅ Critical: verify ownership
+      )
+    )
+    .returning();
+  
+  if (result.length === 0) {
+    throw new Error('Deck not found or access denied');
+  }
+  
+  return result[0];
+}
+```
+
+### ✅ CORRECT: Verify Ownership Before Deletes
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+
+export async function deleteDeck(deckId: number) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ Delete only if userId matches
+  const result = await db
+    .delete(decksTable)
+    .where(
+      and(
+        eq(decksTable.id, deckId),
+        eq(decksTable.userId, userId) // ✅ Critical: verify ownership
+      )
+    )
+    .returning();
+  
+  if (result.length === 0) {
+    throw new Error('Deck not found or access denied');
+  }
+  
+  return result[0];
+}
+```
+
+### ✅ CORRECT: Create with User ID
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+
+export async function createDeck(name: string, description: string) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // ✅ Always set userId from Clerk, never from client input
+  const [newDeck] = await db
+    .insert(decksTable)
+    .values({
+      userId, // ✅ Use authenticated userId
+      name,
+      description,
+    })
+    .returning();
+  
+  return newDeck;
+}
+```
+
+## ❌ WRONG: Never Do These
+
+### ❌ NEVER Trust Client-Provided User IDs
+
+```typescript
+// ❌ WRONG: userId from client can be forged
+export async function createDeck(userId: string, name: string) {
+  const [newDeck] = await db
+    .insert(decksTable)
+    .values({ userId, name }) // ❌ Client could pass any userId!
+    .returning();
+  
+  return newDeck;
+}
+```
+
+### ❌ NEVER Query Without Filtering by userId
+
+```typescript
+// ❌ WRONG: Returns ALL decks, not just user's decks
+export async function getAllDecks() {
+  const decks = await db
+    .select()
+    .from(decksTable); // ❌ No userId filter!
+  
+  return decks;
+}
+```
+
+### ❌ NEVER Update/Delete Without Ownership Check
+
+```typescript
+// ❌ WRONG: Any user could delete any deck
+export async function deleteDeck(deckId: number) {
+  await db
+    .delete(decksTable)
+    .where(eq(decksTable.id, deckId)); // ❌ No userId check!
+}
+```
+
+### ❌ NEVER Use Clerk in Client Components for Authorization
+
+```typescript
+// ❌ WRONG: Client-side checks can be bypassed
+'use client';
+
+import { useUser } from '@clerk/nextjs';
+
+export function ClientComponent() {
+  const { user } = useUser();
+  
+  // ❌ NEVER make authorization decisions client-side
+  // This is for UI only, not security!
+}
+```
+
+## Security Checklist
+
+Before deploying any code that accesses the database:
+
+- [ ] Are you getting `userId` from `auth()` on the server?
+- [ ] Are you checking if `userId` exists (user is authenticated)?
+- [ ] Are you filtering ALL queries by `userId`?
+- [ ] For updates/deletes, are you verifying ownership with `and(eq(table.id, id), eq(table.userId, userId))`?
+- [ ] Are you using Server Components, API Routes, or Server Actions (not Client Components)?
+- [ ] Are you returning appropriate error codes (401, 403)?
+- [ ] Have you avoided trusting any user-provided `userId` values?
+
+## Common Patterns
+
+### Server Action with Form Data
+
+```typescript
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+
+export async function createDeckAction(formData: FormData) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  const name = formData.get('name') as string;
+  const description = formData.get('description') as string;
+  
+  const [newDeck] = await db
+    .insert(decksTable)
+    .values({
+      userId,
+      name,
+      description,
+    })
+    .returning();
+  
+  revalidatePath('/decks');
+  redirect(`/decks/${newDeck.id}`);
+}
+```
+
+### API Route with JSON
+
+```typescript
+import { auth } from '@clerk/nextjs/server';
+import { NextResponse } from 'next/server';
+import { db, decksTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+
+export async function GET() {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: 401 }
+    );
+  }
+  
+  const decks = await db
+    .select()
+    .from(decksTable)
+    .where(eq(decksTable.userId, userId));
+  
+  return NextResponse.json({ decks });
+}
+
+export async function POST(request: Request) {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: 401 }
+    );
+  }
+  
+  const { name, description } = await request.json();
+  
+  const [newDeck] = await db
+    .insert(decksTable)
+    .values({
+      userId,
+      name,
+      description,
+    })
+    .returning();
+  
+  return NextResponse.json({ deck: newDeck }, { status: 201 });
+}
+```
+
+## Installation
+
+If Clerk is not installed, run:
+
+```bash
+npm install @clerk/nextjs
+```
+
+Then configure environment variables in `.env.local`:
+
+```
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+```
+
+## Middleware Configuration
+
+Create or update `middleware.ts` in your project root:
+
+```typescript
+import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server';
+
+const isPublicRoute = createRouteMatcher([
+  '/sign-in(.*)',
+  '/sign-up(.*)',
+  '/',
+]);
+
+export default clerkMiddleware(async (auth, request) => {
+  if (!isPublicRoute(request)) {
+    await auth.protect();
+  }
+});
+
+export const config = {
+  matcher: [
+    '/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)',
+    '/(api|trpc)(.*)',
+  ],
+};
+```
+
+## Remember
+
+🔒 **Security is not optional** - every database operation MUST verify user ownership
+🚫 **Never trust the client** - always authenticate and authorize on the server
+✅ **Always use `auth()` from `@clerk/nextjs/server`** in Server Components, API Routes, and Server Actions
+🔍 **Always filter by `userId`** when querying user data

@@ -1,0 +1,427 @@
+---
+alwaysApply: true
+---
+# Server-Side Data Patterns
+
+This project follows strict server-side data handling patterns for security and performance.
+
+## Core Principles
+
+1. **Data Retrieval**: Always use **Server Components**
+2. **Data Mutations**: Always use **Server Actions**
+3. **Data Validation**: Always use **Zod** schemas
+4. **Type Safety**: Server Actions must use typed TypeScript parameters (never `FormData` type)
+
+## Data Retrieval (READ Operations)
+
+### ✅ ALWAYS Use Server Components
+
+Server Components should fetch data directly from the database.
+
+```typescript
+import { db, decksTable } from '@/src/db';
+import { eq } from 'drizzle-orm';
+import { auth } from '@clerk/nextjs/server';
+
+// ✅ CORRECT: Server Component fetching data
+export default async function DecksPage() {
+  const { userId } = await auth();
+  
+  if (!userId) {
+    redirect('/sign-in');
+  }
+  
+  // Fetch data directly in Server Component
+  const decks = await db
+    .select()
+    .from(decksTable)
+    .where(eq(decksTable.userId, userId));
+  
+  return (
+    <div>
+      {decks.map(deck => (
+        <DeckCard key={deck.id} deck={deck} />
+      ))}
+    </div>
+  );
+}
+```
+
+### ❌ NEVER Fetch Data in Client Components
+
+```typescript
+// ❌ WRONG: Client Component fetching data
+'use client';
+
+import { useEffect, useState } from 'react';
+
+export default function DecksPage() {
+  const [decks, setDecks] = useState([]);
+  
+  useEffect(() => {
+    // ❌ WRONG: Fetching in client component
+    fetch('/api/decks')
+      .then(res => res.json())
+      .then(data => setDecks(data));
+  }, []);
+  
+  // ...
+}
+```
+
+### ❌ NEVER Create API Routes for Simple Data Fetching
+
+```typescript
+// ❌ WRONG: Unnecessary API route
+// app/api/decks/route.ts
+export async function GET() {
+  // ❌ Use Server Components instead
+}
+```
+
+## Data Mutations (CREATE, UPDATE, DELETE)
+
+### ✅ ALWAYS Use Server Actions
+
+All database mutations must be done through Server Actions.
+
+```typescript
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+
+// ✅ CORRECT: Zod schema for validation
+const createDeckSchema = z.object({
+  name: z.string().min(1, 'Name is required').max(100),
+  description: z.string().max(500).optional(),
+});
+
+// ✅ CORRECT: Typed input parameter
+type CreateDeckInput = z.infer<typeof createDeckSchema>;
+
+// ✅ CORRECT: Server Action with validation
+export async function createDeckAction(input: CreateDeckInput) {
+  // 1. Authenticate
+  const { userId } = await auth();
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  // 2. Validate with Zod
+  const validatedData = createDeckSchema.parse(input);
+  
+  // 3. Perform database operation
+  const [newDeck] = await db
+    .insert(decksTable)
+    .values({
+      userId,
+      name: validatedData.name,
+      description: validatedData.description || '',
+    })
+    .returning();
+  
+  // 4. Revalidate affected paths
+  revalidatePath('/decks');
+  
+  return { success: true, deck: newDeck };
+}
+```
+
+### ✅ Example: Update Action
+
+```typescript
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+
+const updateDeckSchema = z.object({
+  id: z.number(),
+  name: z.string().min(1).max(100),
+  description: z.string().max(500).optional(),
+});
+
+type UpdateDeckInput = z.infer<typeof updateDeckSchema>;
+
+export async function updateDeckAction(input: UpdateDeckInput) {
+  const { userId } = await auth();
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  const validatedData = updateDeckSchema.parse(input);
+  
+  const result = await db
+    .update(decksTable)
+    .set({
+      name: validatedData.name,
+      description: validatedData.description,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(decksTable.id, validatedData.id),
+        eq(decksTable.userId, userId)
+      )
+    )
+    .returning();
+  
+  if (result.length === 0) {
+    throw new Error('Deck not found or access denied');
+  }
+  
+  revalidatePath(`/decks/${validatedData.id}`);
+  revalidatePath('/decks');
+  
+  return { success: true, deck: result[0] };
+}
+```
+
+### ✅ Example: Delete Action
+
+```typescript
+'use server';
+
+import { auth } from '@clerk/nextjs/server';
+import { db, decksTable } from '@/src/db';
+import { eq, and } from 'drizzle-orm';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { z } from 'zod';
+
+const deleteDeckSchema = z.object({
+  id: z.number(),
+});
+
+type DeleteDeckInput = z.infer<typeof deleteDeckSchema>;
+
+export async function deleteDeckAction(input: DeleteDeckInput) {
+  const { userId } = await auth();
+  if (!userId) {
+    throw new Error('Unauthorized');
+  }
+  
+  const validatedData = deleteDeckSchema.parse(input);
+  
+  const result = await db
+    .delete(decksTable)
+    .where(
+      and(
+        eq(decksTable.id, validatedData.id),
+        eq(decksTable.userId, userId)
+      )
+    )
+    .returning();
+  
+  if (result.length === 0) {
+    throw new Error('Deck not found or access denied');
+  }
+  
+  revalidatePath('/decks');
+  redirect('/decks');
+}
+```
+
+## Zod Validation Patterns
+
+### ✅ Define Schemas at Module Level
+
+```typescript
+import { z } from 'zod';
+
+// ✅ Define schema at the top of the file
+const cardSchema = z.object({
+  deckId: z.number().positive(),
+  front: z.string().min(1, 'Front side is required').max(1000),
+  back: z.string().min(1, 'Back side is required').max(1000),
+});
+
+type CardInput = z.infer<typeof cardSchema>;
+
+export async function createCardAction(input: CardInput) {
+  const validatedData = cardSchema.parse(input);
+  // ...
+}
+```
+
+### ✅ Use Zod Refinements for Complex Validation
+
+```typescript
+const createDeckSchema = z.object({
+  name: z.string().min(1).max(100),
+  description: z.string().max(500),
+  tags: z.array(z.string()).max(10).optional(),
+}).refine(
+  (data) => data.name.trim().length > 0,
+  { message: 'Name cannot be only whitespace' }
+);
+```
+
+### ✅ Handle Validation Errors Gracefully
+
+```typescript
+export async function createDeckAction(input: CreateDeckInput) {
+  try {
+    const validatedData = createDeckSchema.parse(input);
+    // ... perform operation
+    return { success: true, data: result };
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return { 
+        success: false, 
+        error: 'Validation failed', 
+        details: error.errors 
+      };
+    }
+    return { success: false, error: 'An unexpected error occurred' };
+  }
+}
+```
+
+## Client Component Usage
+
+### ✅ Call Server Actions from Client Components
+
+```typescript
+'use client';
+
+import { useState } from 'react';
+import { createDeckAction } from '@/actions/deck-actions';
+import { Button } from '@/components/ui/button';
+
+export function CreateDeckForm() {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    // ✅ CORRECT: Call server action with typed data
+    const result = await createDeckAction({
+      name,
+      description,
+    });
+    
+    if (result.success) {
+      // Handle success
+      setName('');
+      setDescription('');
+    } else {
+      // Handle error
+      console.error(result.error);
+    }
+  };
+  
+  return (
+    <form onSubmit={handleSubmit}>
+      <input 
+        value={name} 
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Deck name"
+      />
+      <textarea 
+        value={description}
+        onChange={(e) => setDescription(e.target.value)}
+        placeholder="Description"
+      />
+      <Button type="submit">Create Deck</Button>
+    </form>
+  );
+}
+```
+
+### ✅ Use Optimistic Updates with useOptimistic
+
+```typescript
+'use client';
+
+import { useOptimistic } from 'react';
+import { deleteDeckAction } from '@/actions/deck-actions';
+
+export function DeckList({ initialDecks }: { initialDecks: Deck[] }) {
+  const [optimisticDecks, updateOptimisticDecks] = useOptimistic(
+    initialDecks,
+    (state, deletedId: number) => state.filter(d => d.id !== deletedId)
+  );
+  
+  const handleDelete = async (deckId: number) => {
+    // Optimistically remove from UI
+    updateOptimisticDecks(deckId);
+    
+    // Perform server action
+    await deleteDeckAction({ id: deckId });
+  };
+  
+  return (
+    <div>
+      {optimisticDecks.map(deck => (
+        <DeckItem key={deck.id} deck={deck} onDelete={handleDelete} />
+      ))}
+    </div>
+  );
+}
+```
+
+## File Organization
+
+### Recommended Structure
+
+```
+app/
+  decks/
+    page.tsx              # Server Component (fetches data)
+    [id]/
+      page.tsx            # Server Component (fetches single deck)
+      
+actions/
+  deck-actions.ts         # Server Actions for deck mutations
+  card-actions.ts         # Server Actions for card mutations
+  
+components/
+  decks/
+    create-deck-form.tsx  # Client Component (calls server actions)
+    deck-card.tsx         # Client Component (presentation)
+    
+lib/
+  validations/
+    deck-schemas.ts       # Zod schemas (can be shared)
+```
+
+## Rules Summary
+
+❌ **NEVER** fetch data in Client Components
+❌ **NEVER** use `FormData` as a type in Server Actions
+❌ **NEVER** skip Zod validation in Server Actions
+❌ **NEVER** create API routes for simple CRUD operations
+❌ **NEVER** trust client data without validation
+
+✅ **ALWAYS** fetch data in Server Components
+✅ **ALWAYS** use Server Actions for mutations
+✅ **ALWAYS** validate with Zod schemas
+✅ **ALWAYS** use TypeScript types for Server Action parameters
+✅ **ALWAYS** authenticate users in Server Actions
+✅ **ALWAYS** revalidate paths after mutations
+✅ **ALWAYS** handle errors gracefully
+
+## Installing Zod
+
+If Zod is not installed, run:
+
+```bash
+npm install zod
+```
+
+## Benefits of This Pattern
+
+1. **Security**: All mutations happen server-side with authentication
+2. **Performance**: No unnecessary API routes, direct database access
+3. **Type Safety**: Full TypeScript support with Zod inference
+4. **SEO**: Server Components provide better SEO
+5. **Simplicity**: Less boilerplate, more straightforward data flow
+6. **Validation**: Consistent validation across all mutations
